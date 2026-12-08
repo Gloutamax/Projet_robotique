@@ -22,6 +22,41 @@ POSITIONS_DEPOT = {
     "ZONE_REJET": [180, 65, 100, 0, 40, 0],
 }
 
+# Sueils de sécurité pour le capteur de force FSR402 (en Newtons)
+SEUIL_FORCE_MIN = 2.0 # En dessous : saisie dans le vide
+SEUIL_FORCE_MAX = 12.0 # Au-dessus : risque d'écrasemen
+MAX_TENTATIVES = 2 # Nombre d'essais avant abandon
+
+def tenter_saisie() -> bool:
+    """
+    Gère l'approche, la fermeture de la pince et la vérification de la force.
+    Renvoie True si le plat est correctement saisi, False sinon.
+    """
+    for essai in range(1, MAX_TENTATIVES + 1):
+       print(f"-> Tentavie de saisie {essai}/{MAX_TENTATIVES}...") 
+       hardware.deplacer_axes(hardware.POSITIONS["APPROCHE_TAPIS"])
+       time.sleep(0.3)
+       hardware.deplacer_axes(hardware.POSITIONS["SAISIE_PLAT"])
+       hardware.commander_pince(fermer=True)
+       time.sleep(0.2) # Laisse le temps au capteur de se stabiliser
+       
+       force = hardware.lire_force_pince()
+       print(f"-> Mesure FSR402 : {force} N")
+
+       if force < SEUIL_FORCE_MIN:
+           print("[ATTENION] Force insuffisante (saisie dans le vide). Réouverture...")
+           hardware.commander_pince(fermer=False)
+           time.sleep(0.3)
+       elif force > SEUIL_FORCE_MAX:
+           print("[ALERTE] Force excessive (risque d'écrasement) ! Relâchement immédiat.")
+           hardware.commander_pince(fermer=False)
+           return False
+       else:
+           print("[OK] Saisie validée dans la plage nominale.")
+           return True
+    
+    return False
+
 def executer_cycle() -> None:
     """Exécute un cycle complet de prise et dépose d'un plat."""
     etat = "ATTENTE"
@@ -48,14 +83,14 @@ def executer_cycle() -> None:
             etat = "SAISIE"
         
         elif etat == "SAISIE":
-            hardware.deplacer_axes(hardware.POSITIONS["APPROCHE_TAPIS"])
-            time.sleep(0.5)
-            hardware.deplacer_axes(hardware.POSITIONS["SAISIE_PLAT"])
-            hardware.commander_pince(fermer=True)
-            force = hardware.lire_force_pince()
-            print(f"[ETAT : SAISIE -> DEPOT] Plat saisi (Force FSR402 : {force} N)")
-            etat = "DEPOT"
-        
+            saisie_reussie = tenter_saisie()
+            if saisie_reussie:
+                etat = "DEPOT"
+            else:
+                print("[ETAT : SAISIE --> ATTENTE] Echec de saisie, retour au repos.")
+                etat = "ATTENTE"
+                break # On arrête le cycle de démo en cas d'échec
+            
         elif etat == "DEPOT":
             cible = infos_plat["cible"]
             angles_cible = POSITIONS_DEPOT[cible]
@@ -64,7 +99,7 @@ def executer_cycle() -> None:
             time.sleep(0.5)
             hardware.commander_pince(fermer=False)
             print(f"[SUCCES] {infos_plat['nom']} déposé dans {cible}.")
-            hardware.deplacer_axes(hardware.POSITIONS["REPOSE"])
+            hardware.deplacer_axes(hardware.POSITIONS["REPOS"])
             break
         
         time.sleep(0.2)

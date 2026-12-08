@@ -27,40 +27,73 @@ SEUIL_FORCE_MIN = 2.0 # En dessous : saisie dans le vide
 SEUIL_FORCE_MAX = 12.0 # Au-dessus : risque d'écrasemen
 MAX_TENTATIVES = 2 # Nombre d'essais avant abandon
 
-def tenter_saisie() -> bool:
+def deplacer_progressivement(
+    angles_depart: list[int],
+    angles_cible: list[int],
+    nb_etapes: int = 5,
+    delai: float = 0.08,
+) -> list[int]:
+    """
+    Interpole linéairement le mouvement entre deux positions sur les 6 axes
+    pour éviter les à-coups mécaniques. Renvoie la position finale atteinte.
+    """
+    for etape in range(1, nb_etapes + 1):
+        ratio = etape / nb_etapes
+        angles_intermediaires = [
+            round(depart + (cible - depart) * ratio)
+            for depart, cible in zip(angles_depart, angles_cible)
+        ]
+        hardware.deplacer_axes(angles_intermediaires)
+        time.sleep(delai)
+    
+    return list(angles_cible)
+    
+def tenter_saisie(angles_actuels: list[int]) -> tuple[bool, list[int]]:
     """
     Gère l'approche, la fermeture de la pince et la vérification de la force.
     Renvoie True si le plat est correctement saisi, False sinon.
     """
     for essai in range(1, MAX_TENTATIVES + 1):
-       print(f"-> Tentavie de saisie {essai}/{MAX_TENTATIVES}...") 
-       hardware.deplacer_axes(hardware.POSITIONS["APPROCHE_TAPIS"])
-       time.sleep(0.3)
-       hardware.deplacer_axes(hardware.POSITIONS["SAISIE_PLAT"])
-       hardware.commander_pince(fermer=True)
-       time.sleep(0.2) # Laisse le temps au capteur de se stabiliser
-       
-       force = hardware.lire_force_pince()
-       print(f"-> Mesure FSR402 : {force} N")
+        print(f"-> Tentative de saisie {essai}/{MAX_TENTATIVES}...")
+        angles_actuels = deplacer_progressivement(
+            angles_actuels, hardware.POSITIONS["APPROCHE_TAPIS"]
+        )
+        angles_actuels = deplacer_progressivement(
+            angles_actuels, hardware.POSITIONS["SAISIE_PLAT"]
+        )
 
-       if force < SEUIL_FORCE_MIN:
-           print("[ATTENION] Force insuffisante (saisie dans le vide). Réouverture...")
-           hardware.commander_pince(fermer=False)
-           time.sleep(0.3)
-       elif force > SEUIL_FORCE_MAX:
-           print("[ALERTE] Force excessive (risque d'écrasement) ! Relâchement immédiat.")
-           hardware.commander_pince(fermer=False)
-           return False
-       else:
-           print("[OK] Saisie validée dans la plage nominale.")
-           return True
-    
-    return False
+        hardware.commander_pince(fermer=True)
+        time.sleep(0.2)
 
+        force = hardware.lire_force_pince()
+        print(f"-> Mesure FSR402 : {force} N")
+        
+        if force < SEUIL_FORCE_MIN:
+            print("[ATTENTION] Force insuffisante (saisie dans le vide). Réouverture...")
+            hardware.commander_pince(fermer=False)
+            time.sleep(0.3)
+        elif force > SEUIL_FORCE_MAX:
+           print("[ALERTE] Force excessive (risque d'écrasement) ! Relâchement.") 
+           hardware.commander_pince(fermer=False)
+           return False, angles_actuels
+        else:
+            print("[OK] Saisie validée dans la plage nominale.")
+            # On relève légèrement le bras (position d'approche) avant de pivoter
+            angles_actuels = deplacer_progressivement(
+                angles_actuels, hardware.POSITIONS["APPROCHE_TAPIS"]
+            )
+            return True, angles_actuels
+        
+        return False, angles_actuels
+            
 def executer_cycle() -> None:
     """Exécute un cycle complet de prise et dépose d'un plat."""
     etat = "ATTENTE"
     infos_plat = DESTINATION_DEFAUT
+    angles_actuels = list(hardware.POSITIONS["REPOS"])
+
+    hardware.deplacer_axes(angles_actuels)
+    hardware.commander_pince(fermer=False)
 
     while True:
         # Vérification prioritaire de la sécurité à chaque itération
@@ -69,10 +102,8 @@ def executer_cycle() -> None:
             break
         
         if etat == "ATTENTE":
-            hardware.deplacer_axes(hardware.POSITIONS["REPOS"])
-            hardware.commander_pince(fermer=False)
             if hardware.detecter_plat():
-                print("[ETAT : ATTENTE -> IDENTIFICATION] Plat détecté sur le tapis.")
+                print("[ETAT : ATTENTE --> IDENTIFICATION]Plat détecté.")
                 etat = "IDENTIFICATION"
             
         elif etat == "IDENTIFICATION":
@@ -83,26 +114,31 @@ def executer_cycle() -> None:
             etat = "SAISIE"
         
         elif etat == "SAISIE":
-            saisie_reussie = tenter_saisie()
+            saisie_reussie, angles_actuels = tenter_saisie(angles_actuels)
             if saisie_reussie:
                 etat = "DEPOT"
             else:
                 print("[ETAT : SAISIE --> ATTENTE] Echec de saisie, retour au repos.")
-                etat = "ATTENTE"
-                break # On arrête le cycle de démo en cas d'échec
-            
+                angles_actuels = deplacer_progressivement(
+                    angles_actuels, hardware.POSITIONS["REPOS"]
+                )               
+                break
+
         elif etat == "DEPOT":
             cible = infos_plat["cible"]
             angles_cible = POSITIONS_DEPOT[cible]
-            print(f"[ETAT : DEPOT] Transfert vers {cible}...")
-            hardware.deplacer_axes(angles_cible)
-            time.sleep(0.5)
+            print(f"[ETAT : DEPOT] Transfert progressif vers {cible}...")
+            angles_actuels = deplacer_progressivement(angles_actuels, angles_cible)
+            
             hardware.commander_pince(fermer=False)
             print(f"[SUCCES] {infos_plat['nom']} déposé dans {cible}.")
-            hardware.deplacer_axes(hardware.POSITIONS["REPOS"])
+
+            angles_actuels = deplacer_progressivement(
+            angles_actuels, hardware.POSITIONS["REPOS"]
+            )
             break
         
-        time.sleep(0.2)
+        time.sleep(0.1)
 
 if __name__ == "__main__":
     print("=== Démarrage du contrôleur ROS-to ===")

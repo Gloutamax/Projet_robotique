@@ -6,10 +6,26 @@ Implémente la machine à états du cycle Pick and Place.
 import time
 import hardware
 
+# Base de données simulée associant un tag RFID à une destination
+CATALOGUE_PLATS = {
+    "RFID_CHAUD_01": {"nom": "Plat Chaud (Burger/frites)", "cible": "CAISSE_CHAUD"},
+    "RFID_FROID_02": {"nom": "Plat Froid (Salade/Dessert)", "cible": "CAISSE_FROID"},
+}
+
+# Destination par défaut si le tag RFID n'est pas reconnu
+DESTINATION_DEFAUT = {"nom": "Plat Inconnu", "cible": "ZONE_REJET"}
+
+# Positions de dépôt spécifiques (en attendant que hardware.py les intègre)
+POSITIONS_DEPOT = {
+    "CAISSE_CHAUD": [90, 70, 105, 0, 35, 0],
+    "CAISSE_FROID": [-90, 70, 105, 0, 35, 0],
+    "ZONE_REJET": [180, 65, 100, 0, 40, 0],
+}
+
 def executer_cycle() -> None:
     """Exécute un cycle complet de prise et dépose d'un plat."""
     etat = "ATTENTE"
-    uid_plat = ""
+    infos_plat = DESTINATION_DEFAUT
 
     while True:
         # Vérification prioritaire de la sécurité à chaque itération
@@ -21,12 +37,14 @@ def executer_cycle() -> None:
             hardware.deplacer_axes(hardware.POSITIONS["REPOS"])
             hardware.commander_pince(fermer=False)
             if hardware.detecter_plat():
-                print("[ETAT] Plat détecté sur le tapis.")
+                print("[ETAT : ATTENTE -> IDENTIFICATION] Plat détecté sur le tapis.")
                 etat = "IDENTIFICATION"
             
         elif etat == "IDENTIFICATION":
-            uid_plat = hardware.lire_rfid()
-            print(f"[ETAT] Plat identifié : {uid_plat}")
+            uid_lu = hardware.lire_rfid()
+            # Recherche du tag dans le catalogue, sinon renvoie DESTINATION_DEFAUT
+            infos_plat = CATALOGUE_PLATS.get(uid_lu, DESTINATION_DEFAUT)
+            print(f"[ETAT : IDENTIFICATION -> SAISIE] Tag '{uid_lu}' -> {infos_plat['nom']}")
             etat = "SAISIE"
         
         elif etat == "SAISIE":
@@ -35,16 +53,19 @@ def executer_cycle() -> None:
             hardware.deplacer_axes(hardware.POSITIONS["SAISIE_PLAT"])
             hardware.commander_pince(fermer=True)
             force = hardware.lire_force_pince()
-            print(f"[ETAT] Saisie confirmée (Force FSR402 : {force}N)")
+            print(f"[ETAT : SAISIE -> DEPOT] Plat saisi (Force FSR402 : {force} N)")
             etat = "DEPOT"
         
         elif etat == "DEPOT":
-            hardware.deplacer_axes(hardware.POSITIONS["DEPOT_CAISSE"])
+            cible = infos_plat["cible"]
+            angles_cible = POSITIONS_DEPOT[cible]
+            print(f"[ETAT : DEPOT] Transfert vers {cible}...")
+            hardware.deplacer_axes(angles_cible)
             time.sleep(0.5)
             hardware.commander_pince(fermer=False)
-            print(f"[ETAT] Plat {uid_plat} déposé en caisse.")
-            hardware.deplacer_axes(hardware.POSITIONS["REPOS"])
-            break # Fin d'un cycle de démonstration
+            print(f"[SUCCES] {infos_plat['nom']} déposé dans {cible}.")
+            hardware.deplacer_axes(hardware.POSITIONS["REPOSE"])
+            break
         
         time.sleep(0.2)
 
